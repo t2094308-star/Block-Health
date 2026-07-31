@@ -30,8 +30,12 @@ public final class BlockHealthApi {
 
     /** 方块理论最大血量：显式覆盖值，否则按硬度推导 10 + 10×hardness；免疫方块为 0 喵 */
     public static float getMaxHp(Level level, BlockPos pos) {
-        BlockState state = level.getBlockState(pos);
-        if (isImmune(level, pos)) return 0f;
+        return getMaxHpForState(level.getBlockState(pos), level, pos);
+    }
+
+    /** 基于指定方块状态计算最大血量；物品 tooltip 等无位置场景可传默认状态 + 名义坐标喵 */
+    public static float getMaxHpForState(BlockState state, Level level, BlockPos pos) {
+        if (state.isAir() || state.getDestroySpeed(level, pos) < 0.0f || state.getCollisionShape(level, pos).isEmpty()) return 0f;
         Float override = DEFAULT_MAX_HP.get(state.getBlock());
         if (override != null) return override;
         return 10.0f + 10.0f * state.getDestroySpeed(level, pos);
