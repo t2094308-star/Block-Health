@@ -1,0 +1,31 @@
+modLoader="javafml" #mandatory
+
+loaderVersion="${loader_version_range}" #mandatory
+
+license="${mod_license}"
+
+[[mods]] #mandatory
+
+modId="${mod_id}" #mandatory
+
+version="${mod_version}" #mandatory
+
+displayName="方块血量" #mandatory
+
+description='''
+方块血量 (Block Health) —— 为方块提供血量系统的库模组，可作其他模组的前置。
+'''
+
+[[dependencies.${mod_id}]]
+    modId="neoforge" #mandatory
+    type="required" #mandatory
+    versionRange="[${neo_version},)" #mandatory
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="minecraft" #mandatory
+    type="required" #mandatory
+    versionRange="${minecraft_version_range}" #mandatory
+    ordering="NONE"
+    side="BOTH"
