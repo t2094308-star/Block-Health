@@ -29,3 +29,6 @@ description='''
     versionRange="${minecraft_version_range}" #mandatory
     ordering="NONE"
     side="BOTH"
+
+[[mixins]]
+    config = "blockhealth.mixins.json"
