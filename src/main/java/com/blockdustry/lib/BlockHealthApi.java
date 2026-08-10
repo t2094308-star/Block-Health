@@ -9,9 +9,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nullable;
 
 import com.blockdustry.lib.config.BlockHealthConfig;
+import com.blockdustry.lib.net.BlockHealthCrackPayload;
+
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -20,7 +25,9 @@ import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.ChunkPos;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.network.PacketDistributor;
 
 // 方块血量系统的对外 API，供其他模组调用喵
 public final class BlockHealthApi {
@@ -31,6 +38,13 @@ public final class BlockHealthApi {
     public enum BreakMode {
         DROPS,
         NO_DROPS
+    }
+
+    /** 伤害来源类型喵 */
+    public enum DamageType {
+        GENERIC,
+        EXPLOSION,
+        PROJECTILE
     }
 
     private BlockHealthApi() {}
@@ -47,6 +61,9 @@ public final class BlockHealthApi {
 
     // 默认血量按需固化缓存：每个方块首次访问时按公式算一次 hardness 并缓存，之后运行时不再读 hardness 喵
     private static final Map<Block, Float> DEFAULT_MAX_HP_BY_BLOCK = new ConcurrentHashMap<>();
+
+    // 服务端裂纹阶段缓存，去重避免每 tick 发包喵
+    private static final Long2IntMap LAST_CRACK = new Long2IntOpenHashMap();
 
     /** 基于指定方块状态计算最大血量；物品 tooltip 等无位置场景可传默认状态 + 名义坐标喵 */
     public static float getMaxHpForState(BlockState state, BlockGetter level, BlockPos pos) {
@@ -89,14 +106,29 @@ public final class BlockHealthApi {
      */
     public static boolean damage(ServerLevel level, BlockPos pos, float amount, @Nullable Entity source) {
         return damage(level, pos, amount, source,
-                BlockHealthConfig.DROP_ENABLED.get() ? BreakMode.DROPS : BreakMode.NO_DROPS);
+                BlockHealthConfig.DROP_ENABLED.get() ? BreakMode.DROPS : BreakMode.NO_DROPS,
+                DamageType.GENERIC);
     }
 
     /** 指定掉落模式的伤害入口喵 */
     public static boolean damage(ServerLevel level, BlockPos pos, float amount, @Nullable Entity source, BreakMode mode) {
+        return damage(level, pos, amount, source, mode, DamageType.GENERIC);
+    }
+
+    /** 指定掉落模式与伤害类型的伤害入口喵 */
+    public static boolean damage(ServerLevel level, BlockPos pos, float amount, @Nullable Entity source, BreakMode mode, DamageType type) {
         if (level.isClientSide || isImmune(level, pos) || amount <= 0f) return false;
-        if (!tryDamage(level, pos, amount, source)) return false;
+        BlockHealthDamageEvent event = new BlockHealthDamageEvent(level, pos, amount, source, type);
+        if (NeoForge.EVENT_BUS.post(event).isCanceled()) return false; // 其他模组拦截则不扣血喵
+        if (!tryDamage(level, pos, event.getAmount(), source)) return false;
         return breakBlock(level, pos, source, mode);
+    }
+
+    /** 指定伤害类型的伤害入口（掉落模式由 config 决定）喵 */
+    public static boolean damage(ServerLevel level, BlockPos pos, float amount, @Nullable Entity source, DamageType type) {
+        return damage(level, pos, amount, source,
+                BlockHealthConfig.DROP_ENABLED.get() ? BreakMode.DROPS : BreakMode.NO_DROPS,
+                type);
     }
 
     /** 只扣血并触发事件，不负责破坏；返回是否应破坏喵 */
@@ -116,6 +148,7 @@ public final class BlockHealthApi {
             return true;
         }
         map.put(pos, next);
+        syncCrack(level, pos);
         return false;
     }
 
@@ -129,7 +162,9 @@ public final class BlockHealthApi {
     public static boolean damageByExplosion(ServerLevel level, BlockPos pos, float amount, Explosion explosion, boolean drop) {
         if (level.isClientSide || isImmune(level, pos) || amount <= 0f) return false;
         Entity source = explosion.getDirectSourceEntity();
-        if (!tryDamage(level, pos, amount, source)) return false;
+        BlockHealthDamageEvent event = new BlockHealthDamageEvent(level, pos, amount, source, DamageType.EXPLOSION);
+        if (NeoForge.EVENT_BUS.post(event).isCanceled()) return false;
+        if (!tryDamage(level, pos, event.getAmount(), source)) return false;
 
         BlockState state = level.getBlockState(pos);
         remove(level, pos);
@@ -148,6 +183,7 @@ public final class BlockHealthApi {
         Map<BlockPos, Float> map = level.getData(BlockHealthAttachments.BLOCK_HP.get());
         float max = getMaxHp(level, pos);
         map.put(pos, Math.min(max, map.getOrDefault(pos, max) + amount));
+        syncCrack(level, pos);
     }
 
     /** 直接设置当前血量，钳制在 0~最大血量之间喵 */
@@ -155,16 +191,52 @@ public final class BlockHealthApi {
         if (level.isClientSide || isImmune(level, pos)) return;
         float max = getMaxHp(level, pos);
         level.getData(BlockHealthAttachments.BLOCK_HP.get()).put(pos, Math.max(0f, Math.min(max, hp)));
+        syncCrack(level, pos);
     }
 
     /** 移除该方块的记录（回满血时调用，防止表无限膨胀）喵 */
     public static void remove(ServerLevel level, BlockPos pos) {
         Map<BlockPos, Float> map = level.getExistingDataOrNull(BlockHealthAttachments.BLOCK_HP.get());
         if (map != null) map.remove(pos);
+        syncCrack(level, pos);
+        LAST_CRACK.remove(pos.asLong());
     }
 
     /** 为某个方块注册默认最大血量（覆盖硬度公式），每次启动由 mod 调用喵 */
     public static void setDefaultMaxHp(Block block, float maxHp) {
         DEFAULT_MAX_HP.put(block, maxHp);
+    }
+
+    /** 血量变动后同步裂纹到客户端：血量≥阈值或免疫→取消(-1)，否则按血量比例 1~9 级喵 */
+    private static void syncCrack(ServerLevel level, BlockPos pos) {
+        float maxHp = getMaxHp(level, pos);
+        int stage;
+        if (maxHp <= 0f) {
+            stage = -1;
+        } else {
+            float frac = getHpFraction(level, pos);
+            stage = frac >= BlockHealthConfig.CRACK_THRESHOLD.get().floatValue() ? -1
+                    : Math.min(9, Math.max(1, (int) ((1f - frac) * 10f)));
+        }
+        long key = pos.asLong();
+        if (LAST_CRACK.get(key) == stage) return; // 阶段未变不重发喵
+        LAST_CRACK.put(key, stage);
+        PacketDistributor.sendToPlayersTrackingChunk(level, new ChunkPos(pos),
+                new BlockHealthCrackPayload(pos.immutable(), stage));
+    }
+
+    /** 玩家进入世界时，把所有已受损方块的裂纹初始推送给该玩家喵 */
+    public static void sendAllCracks(ServerLevel level, ServerPlayer player) {
+        Map<BlockPos, Float> map = level.getExistingDataOrNull(BlockHealthAttachments.BLOCK_HP.get());
+        if (map == null) return;
+        float threshold = BlockHealthConfig.CRACK_THRESHOLD.get().floatValue();
+        for (Map.Entry<BlockPos, Float> e : map.entrySet()) {
+            BlockPos pos = e.getKey();
+            float maxHp = getMaxHp(level, pos);
+            if (maxHp <= 0f) continue;
+            float frac = e.getValue() / maxHp;
+            int stage = frac >= threshold ? -1 : Math.min(9, Math.max(1, (int) ((1f - frac) * 10f)));
+            if (stage >= 0) PacketDistributor.sendToPlayer(player, new BlockHealthCrackPayload(pos.immutable(), stage));
+        }
     }
 }

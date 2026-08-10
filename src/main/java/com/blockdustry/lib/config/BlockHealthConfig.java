@@ -33,6 +33,14 @@ public final class BlockHealthConfig {
     public static final ModConfigSpec.DoubleValue EXPLOSION_BASE_COEFF =
             BUILDER.comment("爆炸伤害系数").defineInRange("explosion.baseCoeff", 20.0, 0.0, 1.0e6);
 
+    // 投射物
+    public static final ModConfigSpec.DoubleValue PROJECTILE_DAMAGE_MULTIPLIER =
+            BUILDER.comment("远程投射物(箭/三叉戟)对方块的伤害倍率").defineInRange("projectile.damageMultiplier", 1.0, 0.0, 100.0);
+
+    // 裂纹显示
+    public static final ModConfigSpec.DoubleValue CRACK_THRESHOLD =
+            BUILDER.comment("血量低于该比例开始显示裂纹（0~1，默认 1.0=任何掉血）").defineInRange("crack.threshold", 1.0, 0.0, 1.0);
+
     public static final ModConfigSpec SPEC = BUILDER.build();
 
     private BlockHealthConfig() {}
