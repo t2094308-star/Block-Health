@@ -44,6 +44,8 @@ public class BlockHealthExplosionHandler {
         List<BlockPos> broke = new ArrayList<>();
         for (BlockPos pos : BlockPos.betweenClosed(c.offset(-r, -r, -r), c.offset(r, r, r))) {
             if (BlockHealthApi.isImmune(serverLevel, pos)) continue; // 空气/免疫方块跳过喵
+            // 多格建筑整组共享血量：非锚点格跳过，爆炸伤害统一由锚点格承受一次（避免同组多格各扣一次喵）
+            if (BlockHealthApi.isGroupCell(serverLevel, pos)) continue;
             float dist = (float) Math.sqrt(pos.getCenter().distanceToSqr(center));
             if (dist > range) continue;
 
